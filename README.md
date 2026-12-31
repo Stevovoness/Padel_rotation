@@ -23,6 +23,12 @@ same layout as `padel.py`'s: same text positions, page sizes and pixels. Generat
 hands the PDF to the phone's share sheet (WhatsApp), or downloads it on a desktop.
 Seeds only rebuild rotations made by the web app, not ones from the exe.
 
+Someone leaving early? Pick **First 40 min** (or whatever fits) next to their name.
+They play in the first rounds and are left out of any round that would end after
+they go, and the later games are shared between the people who stay. Enough people
+have to stay to fill every court. This is only in the web app, and rebuilding from a
+seed needs the same leaving times.
+
 It also keeps score for an Americano: after Generate, or after picking a PDF made
 by either app, it shows the schedule, takes each match's points (e.g. 14–11),
 keeps a leaderboard and shares the results to WhatsApp. Tap a name to fix its

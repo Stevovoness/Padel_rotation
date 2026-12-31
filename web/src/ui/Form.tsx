@@ -1,6 +1,6 @@
 import { MAX_COURTS, MAX_PLAYERS } from "../model";
 import type { History } from "../store";
-import { collect, summaryLine, todayIso, wantedPlayers, type FormState } from "../form/validate";
+import { collect, leaveOptions, leaverLines, summaryLine, todayIso, wantedPlayers, type FormState } from "../form/validate";
 import type { Step } from "../generate";
 import { Autocomplete } from "./Autocomplete";
 import { Progress } from "./Progress";
@@ -28,6 +28,7 @@ export function initialForm(history: History): FormState {
     rounds: "6",
     seed: "",
     names: [...roster],
+    leaves: [],
   };
 }
 
@@ -90,6 +91,13 @@ export function Form({ history, form, onForm, progress, onGenerate }: Props) {
     onForm({ ...form, names: [...next, ...form.names.slice(count)] });
   };
 
+  const setLeave = (i: number, value: string) => {
+    const next = Array.from({ length: Math.max(form.leaves.length, i + 1) }, (_, k) => form.leaves[k] ?? "");
+    next[i] = value;
+    set("leaves", next);
+  };
+  const leaveTimes = leaveOptions(form.minutes);
+
   const result = collect({ ...form, names });
   const error = "error" in result ? result.error : "";
 
@@ -146,17 +154,37 @@ export function Form({ history, form, onForm, progress, onGenerate }: Props) {
 
       <section class="panel">
         <h2 class="panel-title">Players</h2>
+        <p class="muted small hint">Someone leaving early? Set how long they're there and they'll play in the first rounds.</p>
         <ol class="names">
           {names.map((name, i) => (
             <li key={i}>
               <span class="num">{i + 1}</span>
               <Autocomplete value={name} pool={history.players} onChange={(v) => setName(i, v)} label={`Player ${i + 1}`} />
+              <select
+                class={form.leaves[i] ? "stay on" : "stay"}
+                aria-label={`How long player ${i + 1} is there`}
+                value={form.leaves[i] ?? ""}
+                onChange={(e) => setLeave(i, (e.currentTarget as HTMLSelectElement).value)}
+              >
+                <option value="">Full game</option>
+                {leaveTimes.map((m) => (
+                  <option value={String(m)} key={m}>
+                    First {m} min
+                  </option>
+                ))}
+              </select>
             </li>
           ))}
         </ol>
       </section>
 
       {"session" in result && <p class="muted summary">{summaryLine(result.session)}</p>}
+      {"session" in result &&
+        leaverLines(result.session).map((line) => (
+          <p class="muted summary" key={line}>
+            {line}
+          </p>
+        ))}
       {error && <p class="warn">⚠  {error}</p>}
 
       <footer class="dock">

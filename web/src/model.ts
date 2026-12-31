@@ -17,6 +17,11 @@ export interface Session {
   title: string;
   dateText: string;
   location: string;
+  /**
+   * leaves[player]: minutes into the session they go home, null if they stay
+   * to the end. Left out when everybody stays.
+   */
+  leaves?: (number | null)[];
 }
 
 export interface Match {
@@ -28,6 +33,7 @@ export interface Match {
 export interface Round {
   number: number;
   matches: Match[];
+  /** sitting this one out - not anyone who has already gone home */
   resting: number[];
   startMin: number;
   endMin: number;

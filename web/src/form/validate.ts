@@ -4,8 +4,8 @@
  * check_roster).
  */
 
-import { COURT_SIZE, MAX_COURTS, MAX_PLAYERS, courtsText, type Session } from "../model";
-import { chooseRounds, pyRound, roundMinutes, slotsOf } from "../sched/schedule";
+import { COURT_SIZE, MAX_COURTS, MAX_PLAYERS, clock, courtsText, type Session } from "../model";
+import { chooseRounds, gamesWithLeavers, pyRound, roundEnd, roundMinutes, roundsThere, slotsOf } from "../sched/schedule";
 
 export interface FormState {
   location: string;
@@ -19,6 +19,8 @@ export interface FormState {
   rounds: string;
   seed: string;
   names: string[];
+  /** leaves[i]: minutes into the session names[i] goes home, or "" to stay to the end */
+  leaves: string[];
 }
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -79,6 +81,25 @@ export function checkRoster(names: string[], courts: number): string | null {
   return null;
 }
 
+/** Once the early leavers have gone, the people left must still fill every court. */
+function checkLeavers(names: string[], leaves: (number | null)[], courts: number): string | null {
+  const need = COURT_SIZE * courts;
+  const staying = leaves.filter((l) => l === null).length;
+  if (staying >= need) return null;
+  return (
+    `${courtsText(courts)} ${courts === 1 ? "needs" : "need"} ${need} players right to the end, ` +
+    `but only ${staying} of ${names.length} are staying - add ${need - staying} more or let someone stay longer`
+  );
+}
+
+/** The leaving times to offer for a session this long. */
+export function leaveOptions(minutes: string): number[] {
+  const total = toInt(minutes, 15, 300) ?? 0;
+  const out: number[] = [];
+  for (let m = 10; m < total; m += 5) out.push(m);
+  return out;
+}
+
 const sentence = (s: string) => s[0].toUpperCase() + s.slice(1) + ".";
 
 /** The player count to show name boxes for, when the Players field reads cleanly. */
@@ -111,15 +132,29 @@ export function collect(form: FormState): Collected {
   const rosterError = checkRoster(names, courts);
   if (rosterError) return { error: sentence(rosterError) };
 
+  // a leaving time at or past the end is the same as staying
+  const leaving = names.map((_, i) => toInt(form.leaves[i] ?? "", 1, minutes - 1));
+  const leaves = leaving.some((l) => l !== null) ? leaving : undefined;
+  const leaverError = leaves && checkLeavers(names, leaves, courts);
+  if (leaverError) return { error: sentence(leaverError) };
+
   const start = /^\d{2}:\d{2}$/.test(form.start.trim()) ? form.start.trim() : null;
 
   let nRounds: number;
   if (form.autoRounds) {
-    nRounds = chooseRounds(minutes, names.length, courts);
+    nRounds = chooseRounds(minutes, names.length, courts, undefined, leaves);
   } else {
     const r = toInt(form.rounds, 1, 40);
     if (r === null) return { error: "Rounds must be a number from 1 to 40, or tick auto." };
     nRounds = r;
+  }
+
+  const tooShort = roundsThere({ minutes, nRounds, leaves }, names.length).indexOf(0);
+  if (tooShort >= 0) {
+    const first = roundEnd({ minutes, nRounds }, 1);
+    return {
+      error: `${names[tooShort]} leaves before round 1 ends (${first} min) - give them longer or use more rounds.`,
+    };
   }
 
   let seed: number | null = null;
@@ -141,6 +176,7 @@ export function collect(form: FormState): Collected {
       title: form.title.trim() || "Padel Rotation",
       dateText: dateText(form.dateIso),
       location: form.location.trim(),
+      ...(leaves ? { leaves } : {}),
     },
     seed,
   };
@@ -153,13 +189,34 @@ export function summaryLine(session: Session): string {
   const total = session.nRounds * slots;
   const base = Math.floor(total / n);
   const extra = total % n;
-  const fairness = extra === 0 ? `everyone plays ${base}` : `${extra} play ${base + 1}, the rest play ${base}`;
   const length = roundMinutes(session);
   const lengthText =
     Math.abs(length - pyRound(length)) < 0.05 ? String(pyRound(length)) : pyFixed1(length);
+  const head = `${n} players  ·  ${courtsText(session.courts)}  ·  ${session.nRounds} rounds × ${lengthText} min`;
+  if (session.leaves) {
+    const there = roundsThere(session, n);
+    const games = gamesWithLeavers(there, session.nRounds, slots).filter((_, p) => session.leaves![p] === null);
+    const low = Math.min(...games);
+    const high = Math.max(...games);
+    return `${head}  ·  everyone staying plays ${low === high ? low : `${low} or ${high}`}`;
+  }
+  const fairness = extra === 0 ? `everyone plays ${base}` : `${extra} play ${base + 1}, the rest play ${base}`;
   const resting = n - slots;
   const restText = resting === 0 ? "nobody rests" : `${resting} resting each round`;
-  return `${n} players  ·  ${courtsText(session.courts)}  ·  ${session.nRounds} rounds × ${lengthText} min  ·  ${fairness}  ·  ${restText}`;
+  return `${head}  ·  ${fairness}  ·  ${restText}`;
+}
+
+/** One line per early leaver: "Nicola plays 2 games, done by 08:36". */
+export function leaverLines(session: Session): string[] {
+  if (!session.leaves) return [];
+  const there = roundsThere(session, session.players.length);
+  const games = gamesWithLeavers(there, session.nRounds, slotsOf(session));
+  return session.players.flatMap((name, p) => {
+    if (session.leaves![p] === null) return [];
+    const end = roundEnd(session, there[p]);
+    const done = session.start ? clock(session.start, end) : `${end} min`;
+    return [`${name} plays ${games[p]} ${games[p] === 1 ? "game" : "games"}, done by ${done}`];
+  });
 }
 
 /** Python's f"{x:.1f}" - exact ties go to the even digit. */
