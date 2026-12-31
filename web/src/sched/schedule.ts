@@ -24,6 +24,55 @@ export function roundMinutes(session: Pick<Session, "minutes" | "nRounds">): num
 }
 
 // --------------------------------------------------------------------------
+// who has to go home early (web app only - not in padel.py)
+// --------------------------------------------------------------------------
+
+type Timing = Pick<Session, "minutes" | "nRounds">;
+type Leaves = Session["leaves"];
+
+/** When a round (1-based) ends, in whole minutes, as printed on the card. */
+export function roundEnd(session: Timing, round: number): number {
+  return pyRound((round * session.minutes) / session.nRounds);
+}
+
+/** How many rounds each player is there for. A round they can't finish doesn't count. */
+export function roundsThere(session: Timing & Pick<Session, "leaves">, nPlayers: number): number[] {
+  return range(nPlayers).map((p) => {
+    const leave = session.leaves?.[p] ?? null;
+    if (leave === null) return session.nRounds;
+    return range(session.nRounds).filter((r) => roundEnd(session, r + 1) <= leave).length;
+  });
+}
+
+/**
+ * Fill the rounds when some people leave early, last round first: whoever is
+ * still there and has played least gets the seat, so the late rounds go to the
+ * people who stay and the early ones to the people about to leave. Everyone
+ * ends up as close to an equal share as their time allows. Someone who leaves
+ * early wins a tie. Without an rng it still gives the right number of games.
+ */
+function shareOutAttendance(there: number[], nRounds: number, slots: number, rng: Rng | null): Set<number>[] {
+  const games = there.map(() => 0);
+  const rounds: Set<number>[] = [];
+  for (let r = nRounds - 1; r >= 0; r--) {
+    const keyed = range(there.length)
+      .filter((p) => there[p] > r)
+      .map((p) => ({ p, tie: rng ? rng.random() : p }));
+    keyed.sort((x, y) => games[x.p] - games[y.p] || there[x.p] - there[y.p] || x.tie - y.tie);
+    const picked = keyed.slice(0, slots).map((k) => k.p);
+    for (const p of picked) games[p] += 1;
+    rounds.unshift(new Set(picked));
+  }
+  return rounds;
+}
+
+/** Games each player will get in a session where some leave early. */
+export function gamesWithLeavers(there: number[], nRounds: number, slots: number): number[] {
+  const att = shareOutAttendance(there, nRounds, slots, null);
+  return there.map((_, p) => att.filter((s) => s.has(p)).length);
+}
+
+// --------------------------------------------------------------------------
 // how many rounds
 // --------------------------------------------------------------------------
 
@@ -36,15 +85,22 @@ const HARD_HIGH = 25.0; // anything outside this is silly
  * First preference is a count where everyone plays exactly the same number of
  * rounds *and* the rounds land in a comfortable 12-18 minute band. Failing
  * that, round length wins and one player may get a game more than another.
+ * Someone leaving early counts as fair when they play every round they can.
  */
-export function chooseRounds(minutes: number, nPlayers: number, courts = 1, targetLen = 15.0): number {
+export function chooseRounds(
+  minutes: number,
+  nPlayers: number,
+  courts = 1,
+  targetLen = 15.0,
+  leaves?: Leaves,
+): number {
   const slots = COURT_SIZE * courts;
   let bestRound: number | null = null;
   let bestScore: number[] | null = null;
   for (let r = 1; r <= 40; r++) {
     const length = minutes / r;
     if (!(HARD_LOW <= length && length <= HARD_HIGH)) continue;
-    const fair = (r * slots) % nPlayers === 0;
+    const fair = leaves ? fairWithLeavers({ minutes, nRounds: r, leaves }, nPlayers, slots) : (r * slots) % nPlayers === 0;
     const inBand = BAND_LOW <= length && length <= BAND_HIGH;
     const whole = Math.abs(length - pyRound(length)) < 1e-9;
     const score = [
@@ -59,6 +115,13 @@ export function chooseRounds(minutes: number, nPlayers: number, courts = 1, targ
     }
   }
   return bestRound || Math.max(1, pyRound(minutes / targetLen));
+}
+
+function fairWithLeavers(session: Timing & { leaves: Leaves }, nPlayers: number, slots: number): boolean {
+  const there = roundsThere(session, nPlayers);
+  const games = gamesWithLeavers(there, session.nRounds, slots);
+  const most = Math.max(...games);
+  return games.every((g, p) => g === most || g === there[p]);
 }
 
 function lessThan(a: number[], b: number[]): boolean {
@@ -126,18 +189,22 @@ const copySets = (sets: Set<number>[]) => sets.map((s) => new Set(s));
 /**
  * Swap a player between two rounds; quotas and round sizes stay intact.
  * A swap only touches two players, so only their two costs are recomputed.
+ * Nobody is swapped into a round after they have left, and their rounds are
+ * judged only over the time they are there.
  */
 function annealAttendance(
   att: Set<number>[],
   nPlayers: number,
   nRounds: number,
+  there: number[],
   rng: Rng,
   iters = 4000,
   patience = 700,
 ): [Set<number>[], number] {
   const cur = copySets(att);
   const seqs = range(nPlayers).map((p) => range(nRounds).map((r) => (cur[r].has(p) ? 1 : 0)));
-  const costs = seqs.map(playerCost);
+  const costOf = (p: number) => playerCost(seqs[p].slice(0, there[p]));
+  const costs = range(nPlayers).map(costOf);
   let total = costs.reduce((a, b) => a + b, 0);
   let best = copySets(cur);
   let bestCost = total;
@@ -149,8 +216,8 @@ function annealAttendance(
   for (let step = 0; step < iters; step++) {
     const temp = hot * (cold / hot) ** (step / Math.max(1, iters - 1));
     const [r1, r2] = rng.sample(range(nRounds), 2);
-    const outs = [...cur[r1]].filter((p) => !cur[r2].has(p));
-    const ins = [...cur[r2]].filter((p) => !cur[r1].has(p));
+    const outs = [...cur[r1]].filter((p) => !cur[r2].has(p) && there[p] > r2);
+    const ins = [...cur[r2]].filter((p) => !cur[r1].has(p) && there[p] > r1);
     if (!outs.length || !ins.length) continue;
     const p = rng.choice(outs);
     const q = rng.choice(ins);
@@ -159,8 +226,8 @@ function annealAttendance(
     seqs[p][r2] = 1;
     seqs[q][r1] = 1;
     seqs[q][r2] = 0;
-    const newP = playerCost(seqs[p]);
-    const newQ = playerCost(seqs[q]);
+    const newP = costOf(p);
+    const newQ = costOf(q);
     const delta = newP + newQ - (costs[p] + costs[q]);
 
     if (delta <= 0 || rng.random() < Math.exp(-delta / temp)) {
@@ -377,13 +444,16 @@ function* scheduleSteps(session: Session, rng: Rng): Generator<Step, Round[], vo
   const r = session.nRounds;
   const courts = session.courts;
   const slots = slotsOf(session);
+  const there = roundsThere(session, n);
 
   let bestAtt: Set<number>[] | null = null;
   let bestAttCost = Infinity;
   for (let attempt = 0; attempt < 8; attempt++) {
     yield { done: ATTENDANCE_SHARE * (attempt / 8), label: ATTENDANCE };
-    const greedy = greedyAttendance(n, r, slots, quotas(n, r, slots, rng), rng);
-    const [att, cost] = annealAttendance(greedy, n, r, rng);
+    const greedy = session.leaves
+      ? shareOutAttendance(there, r, slots, rng)
+      : greedyAttendance(n, r, slots, quotas(n, r, slots, rng), rng);
+    const [att, cost] = annealAttendance(greedy, n, r, there, rng);
     if (cost < bestAttCost) {
       bestAtt = att;
       bestAttCost = cost;
@@ -407,7 +477,7 @@ function* scheduleSteps(session: Session, rng: Rng): Generator<Step, Round[], vo
     rounds.push({
       number: i + 1,
       matches,
-      resting: range(n).filter((p) => !playing.has(p)),
+      resting: range(n).filter((p) => !playing.has(p) && there[p] > i),
       startMin: pyRound((i * session.minutes) / r),
       endMin: pyRound(((i + 1) * session.minutes) / r),
     });
@@ -447,13 +517,16 @@ export async function buildScheduleAsync(
 export interface Stats {
   games: number[];
   roundsPlayed: number[][];
+  /** the longest runs on and off court, among the people who stay to the end */
   maxStreak: number;
   maxRestStreak: number;
   partners: Map<string, number>;
   distinctPartners: number[];
 }
 
-export function summarise(rounds: Round[], nPlayers: number): Stats {
+export function summarise(rounds: Round[], session: Session): Stats {
+  const nPlayers = session.players.length;
+  const there = roundsThere(session, nPlayers);
   const partners = range(nPlayers).map(() => new Set<number>());
   const pairCounts = new Map<string, number>();
   const onCourt = rounds.map((rd) => new Set(rd.matches.flatMap((m) => [...m.teamA, ...m.teamB])));
@@ -470,6 +543,7 @@ export function summarise(rounds: Round[], nPlayers: number): Stats {
     const played = rounds.filter((_, i) => onCourt[i].has(p)).map((rd) => rd.number);
     st.games[p] = played.length;
     st.roundsPlayed[p] = played;
+    if (there[p] < rounds.length) continue;
 
     let on = 0;
     let off = 0;
@@ -514,7 +588,7 @@ export function summarise(rounds: Round[], nPlayers: number): Stats {
 export function generate(session: Session, seed: number | null = null): { rounds: Round[]; stats: Stats; seed: number } {
   const used = seed ?? newSeed();
   const rounds = buildSchedule(session, new Rng(used));
-  return { rounds, stats: summarise(rounds, session.players.length), seed: used };
+  return { rounds, stats: summarise(rounds, session), seed: used };
 }
 
 /** generate(), pausing between steps so a progress bar can move. */
@@ -525,5 +599,5 @@ export async function generateAsync(
 ): Promise<{ rounds: Round[]; stats: Stats; seed: number }> {
   const used = seed ?? newSeed();
   const rounds = await buildScheduleAsync(session, new Rng(used), onProgress);
-  return { rounds, stats: summarise(rounds, session.players.length), seed: used };
+  return { rounds, stats: summarise(rounds, session), seed: used };
 }

@@ -594,6 +594,30 @@ select {
   flex: none;
 }
 
+.hint {
+  margin: 0 0 4px;
+}
+
+.stay {
+  flex: none;
+  width: 132px;
+  height: 46px;
+  padding: 0 6px;
+  border: 1.5px solid var(--line);
+  border-radius: 10px;
+  /* 16px stops iPhones zooming in when it is tapped */
+  font-size: 1rem;
+  font-weight: 400;
+  color: var(--muted);
+  background: var(--paper);
+}
+
+.stay.on {
+  color: var(--ink);
+  border-color: var(--deep);
+  background: #fff;
+}
+
 .auto {
   position: relative;
   flex: 1;
@@ -639,6 +663,10 @@ select {
 .summary {
   margin: 4px 2px 0;
   font-size: 0.85rem;
+}
+
+.dock + .panel {
+  margin-top: 14px;
 }
 
 .warn {

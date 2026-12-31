@@ -5,7 +5,7 @@
  */
 
 import { clock, courtsText, slotLabel, type Round, type Session } from "../model";
-import { pyRound, roundMinutes, slotsOf, type Stats } from "../sched/schedule";
+import { pyRound, roundMinutes, roundsThere, slotsOf, type Stats } from "../sched/schedule";
 import { Canvas } from "./canvas";
 import type { FontName } from "./metrics";
 
@@ -55,11 +55,21 @@ export function roundLenText(session: Session): string {
 
 /** 'Everyone plays 4 of 7' / '5 or 6 of 9 rounds each'. */
 export function playSummary(session: Session, stats: Stats): string {
+  if (session.leaves) {
+    const [low, high] = stayerGames(session, stats);
+    return `${low === high ? low : `${low} or ${high}`} of ${session.nRounds} rounds each`;
+  }
   const low = Math.min(...stats.games);
   const high = Math.max(...stats.games);
   if (low === high && high === session.nRounds) return "Everyone plays every round";
   if (low === high) return `Everyone plays ${low} of ${session.nRounds}`;
   return `${low} or ${high} of ${session.nRounds} rounds each`;
+}
+
+/** Fewest and most games among the people who stay to the end. */
+function stayerGames(session: Session, stats: Stats): [number, number] {
+  const games = stats.games.filter((_, p) => (session.leaves?.[p] ?? null) === null);
+  return [Math.min(...games), Math.max(...games)];
 }
 
 const chars = (s: string) => [...s];
@@ -172,6 +182,7 @@ function hero(c: Canvas, session: Session, stats: Stats, pageH = PAGE_H): number
   let line2 = playSummary(session, stats);
   if (resting === 0) line2 += ` ${DOT} the pairings rotate`;
   else if (stats.maxStreak <= 3) line2 += ` ${DOT} max ${stats.maxStreak} in a row`;
+  else if (session.leaves) line2 += ` ${DOT} up to ${resting} resting`;
   else line2 += ` ${DOT} ${resting} resting each round`;
   if (session.start) {
     line2 = `${clock(session.start, 0)} ${DASH} ${clock(session.start, session.minutes)}  ${DOT}  ` + line2;
@@ -386,6 +397,7 @@ function glanceRows(
 ): number {
   const cellH = 14.0;
   const showCourt = session.courts > 1 && cellW >= 11.0;
+  const there = roundsThere(session, session.players.length);
 
   players.forEach((p, row) => {
     if (row % 2 === 0) {
@@ -398,6 +410,7 @@ function glanceRows(
     c.drawString(MARGIN, y, text);
 
     for (const rd of rounds) {
+      if (rd.number > there[p]) break; // gone home: no box at all, rather than "resting"
       const cx = gridX + colW * (rd.number - 1) + colW / 2;
       const boxX = cx - cellW / 2;
       const boxY = y - 3.2;
@@ -457,15 +470,31 @@ function glanceMetrics(session: Session): [number, number, number] {
 // notes
 // --------------------------------------------------------------------------
 
+/** "First 40 min only: Nicola (2 games), Sam (1 game)." - a line per leaving time. */
+function leaverBullets(session: Session, stats: Stats): string[] {
+  const byTime = new Map<number, string[]>();
+  session.leaves?.forEach((leave, p) => {
+    if (leave === null) return;
+    const games = stats.games[p];
+    const entry = `${session.players[p]} (${games} ${games === 1 ? "game" : "games"})`;
+    byTime.set(leave, [...(byTime.get(leave) ?? []), entry]);
+  });
+  return [...byTime].sort((a, b) => a[0] - b[0]).map(([leave, who]) => `First ${leave} min only: ${who.join(", ")}.`);
+}
+
 function noteBullets(session: Session, stats: Stats): string[] {
-  const low = Math.min(...stats.games);
-  const high = Math.max(...stats.games);
+  const [low, high] = stayerGames(session, stats);
   const spread = Math.min(...stats.distinctPartners);
   const mins = roundMinutes(session);
   const n = session.players.length;
 
   let fair: string;
-  if (low === high && high === session.nRounds) {
+  if (session.leaves) {
+    fair =
+      low === high
+        ? `Everyone staying to the end plays ${low} of ${session.nRounds} rounds ${DOT} ${f0(low * mins)} minutes on court each.`
+        : `Everyone staying to the end plays ${low} or ${high} of ${session.nRounds} rounds.`;
+  } else if (low === high && high === session.nRounds) {
     fair =
       `With ${n} players on ${courtsText(session.courts)} nobody sits out ` +
       `${DOT} every round re-draws the pairings.`;
@@ -477,16 +506,17 @@ function noteBullets(session: Session, stats: Stats): string[] {
       `${courtsText(session.courts)} allow: ${low} or ${high} rounds each.`;
   }
 
-  const bullets = [fair];
+  const bullets = [fair, ...leaverBullets(session, stats)];
   if (stats.maxRestStreak) {
     if (stats.maxStreak <= 3) {
       bullets.push(
-        `Nobody plays more than ${stats.maxStreak} rounds in a row, ` +
+        `${session.leaves ? "Of those staying, nobody" : "Nobody"} plays more than ${stats.maxStreak} rounds in a row, ` +
           `or sits out more than ${stats.maxRestStreak}.`,
       );
     } else {
       const resting = n - slotsOf(session);
-      const who = resting === 1 ? "1 player sits" : `${resting} players sit`;
+      const count = session.leaves ? `up to ${resting}` : String(resting);
+      const who = resting === 1 ? `${count} player sits` : `${count} players sit`;
       bullets.push(
         `Only ${who} out at a time, so runs on court are long by necessity ` +
           `${DOT} the rests are spread as evenly as they go.`,

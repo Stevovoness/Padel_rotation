@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   collect,
   dateText,
+  leaverLines,
   remember,
   slugify,
   suggestions,
@@ -21,6 +22,7 @@ const base: FormState = {
   rounds: "6",
   seed: "",
   names: ["Ann", "Ben", "Cara", "Dan", "Eve", "Finn", "Gus", "Hana"],
+  leaves: [],
 };
 
 const error = (patch: Partial<FormState>) => {
@@ -86,6 +88,31 @@ describe("summaryLine", () => {
     expect("session" in seven && summaryLine(seven.session)).toBe(
       "7 players  ·  1 court  ·  7 rounds × 12.9 min  ·  everyone plays 4  ·  3 resting each round",
     );
+  });
+});
+
+describe("players who leave early", () => {
+  const seven = { courts: "1", nPlayers: "7", names: [...base.names.slice(0, 6), "Nicola"] };
+  const first = (min: string) => ["", "", "", "", "", "", min];
+
+  it("passes the leaving time on and says what it means", () => {
+    const r = collect({ ...base, ...seven, leaves: first("40") });
+    if (!("session" in r)) throw new Error(r.error);
+    expect(r.session.leaves).toEqual([null, null, null, null, null, null, 40]);
+    expect(summaryLine(r.session)).toBe("7 players  ·  1 court  ·  5 rounds × 18 min  ·  everyone staying plays 3");
+    expect(leaverLines(r.session)).toEqual(["Nicola plays 2 games, done by 17:36"]);
+  });
+
+  it("treats a time at or past the end as staying", () => {
+    const r = collect({ ...base, ...seven, leaves: first("90") });
+    expect("session" in r && r.session.leaves).toBeUndefined();
+  });
+
+  it("needs enough people to stay, for at least a round", () => {
+    expect(error({ leaves: ["40"] })).toBe(
+      "2 courts need 8 players right to the end, but only 7 of 8 are staying - add 1 more or let someone stay longer.",
+    );
+    expect(error({ ...seven, leaves: first("10") })).toMatch(/^Nicola leaves before round 1 ends/);
   });
 });
 

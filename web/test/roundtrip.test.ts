@@ -34,4 +34,14 @@ describe("round trip", () => {
       expect(back.session).toEqual({ ...session, dateText: base.dateText, location: base.location });
     });
   }
+
+  it("remembers who had gone home, not just who sat out", async () => {
+    const leaves = [null, null, null, null, null, null, 40];
+    const session: Session = { ...cases[0], players: ["Ann", "Ben", "Cara", "Dan", "Eve", "Finn", "Nicola"], courts: 1, nRounds: 7, leaves };
+    const { rounds, stats, seed } = generate(session, 31);
+    expect(rounds[6].resting).not.toContain(6);
+    const pages = await textOf(renderPdf(session, rounds, stats, seed).bytes);
+    expect(pages.flat().join(" ")).toContain("First 40 min only: Nicola (3 games)");
+    expect(parsePdfText(pages).rounds).toEqual(rounds);
+  });
 });

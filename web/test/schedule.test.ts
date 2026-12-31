@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../src/model";
-import { chooseRounds, generate, generateAsync, playerCost, pyRound } from "../src/sched/schedule";
+import { chooseRounds, gamesWithLeavers, generate, generateAsync, playerCost, pyRound, roundsThere } from "../src/sched/schedule";
 import fixture from "./chooseRounds.fixture.json";
 
 function session(players: number, courts: number, minutes = 90): Session {
@@ -92,5 +92,51 @@ describe("generate", () => {
       expect(stats.maxStreak).toBeLessThanOrEqual(2);
       expect(stats.maxRestStreak).toBeLessThanOrEqual(2);
     }
+  });
+});
+
+describe("players who leave early", () => {
+  // [players, courts, minutes, leaving times of the last few players]
+  const configs: [number, number, number, number[]][] = [
+    [7, 1, 90, [40]], [5, 1, 90, [40]], [9, 2, 90, [40]], [10, 2, 120, [30, 60]],
+    [13, 1, 90, [40]], [12, 1, 90, [45, 45, 45, 45, 45, 45, 45, 45]], [20, 4, 120, [20, 40, 60, 100]],
+  ];
+
+  for (const [players, courts, minutes, times] of configs) {
+    it(`${players} players on ${courts} court(s), leaving at ${times}`, () => {
+      const leaves = [...Array(players - times.length).fill(null), ...times];
+      const nRounds = chooseRounds(minutes, players, courts, undefined, leaves);
+      const s: Session = { ...session(players, courts, minutes), nRounds, leaves };
+      const there = roundsThere(s, players);
+      for (const seed of [1, 7, 4242]) {
+        const { rounds, stats } = generate(s, seed);
+        for (const rd of rounds) {
+          const playing = rd.matches.flatMap((m) => [...m.teamA, ...m.teamB]);
+          expect(new Set(playing).size).toBe(4 * courts);
+          const present = there.flatMap((t, p) => (t >= rd.number ? [p] : []));
+          expect([...playing, ...rd.resting].sort((a, b) => a - b)).toEqual(present);
+          for (const p of playing) if (leaves[p] !== null) expect(rd.endMin).toBeLessThanOrEqual(leaves[p]!);
+        }
+        // the form promises these numbers before the rotation is made
+        const promised = gamesWithLeavers(there, nRounds, 4 * courts);
+        const sorted = (g: number[], stay: boolean) =>
+          g.filter((_, p) => (leaves[p] === null) === stay).sort((a, b) => a - b);
+        expect(sorted(stats.games, true)).toEqual(sorted(promised, true));
+        expect(sorted(stats.games, false)).toEqual(sorted(promised, false));
+        // no avoidable gap: nobody sits out while someone 2+ games ahead of them plays
+        for (const rd of rounds) {
+          const playing = rd.matches.flatMap((m) => [...m.teamA, ...m.teamB]);
+          for (const p of rd.resting) {
+            for (const q of playing) expect(stats.games[q] - stats.games[p]).toBeLessThan(2);
+          }
+        }
+      }
+    });
+  }
+
+  it("plays someone there for 40 of 90 minutes in the first rounds only", () => {
+    const leaves = [null, null, null, null, null, null, 40];
+    const { stats } = generate({ ...session(7, 1), nRounds: 7, leaves }, 5);
+    expect(stats.roundsPlayed[6]).toEqual([1, 2, 3]);
   });
 });

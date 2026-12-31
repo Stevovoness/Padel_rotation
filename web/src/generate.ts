@@ -19,7 +19,7 @@ export interface Made {
 }
 
 export function pdfFile(session: Session, rounds: Round[], seed: number): { file: File; pages: number } {
-  const stats = summarise(rounds, session.players.length);
+  const stats = summarise(rounds, session);
   const { bytes, pages } = renderPdf(session, rounds, stats, seed);
   const name = `padel-${slugify(session.location || session.title)}.pdf`;
   return { file: new File([bytes], name, { type: "application/pdf" }), pages };

@@ -42,6 +42,8 @@ interface RawRound {
   number: number;
   label: string;
   matches: RawMatch[];
+  /** the names listed after RESTING, as printed */
+  resting: string[];
 }
 
 /** One run of text as pdf.js reports it, with its baseline. */
@@ -102,6 +104,28 @@ function splitTeam(text: string): string[] {
   return text.split(/\s+&\s+/).map((s) => s.trim()).filter(Boolean);
 }
 
+function splitResting(text: string): string[] {
+  return text.split("·").map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * People who left early are missing from every card after their last round,
+ * RESTING lines included. Anyone listed in a later round is only resting.
+ */
+function dropLeavers(rounds: Round[], raw: RawRound[], roster: string[]): void {
+  const isListed = (name: string, listed: string[]) =>
+    name.endsWith(ELLIPSIS)
+      ? listed.some((l) => l.startsWith(name.slice(0, -1).trim()))
+      : listed.includes(name);
+  roster.forEach((name, p) => {
+    if (name.includes("·")) return; // can't be told apart in the list
+    for (let i = rounds.length - 1; i >= 0; i--) {
+      if (!rounds[i].resting.includes(p) || isListed(name, raw[i].resting)) return;
+      rounds[i].resting = rounds[i].resting.filter((q) => q !== p);
+    }
+  });
+}
+
 function titleCase(text: string): string {
   return text.toLowerCase().replace(/(^|[\s,(/-])(\p{L})/gu, (_m, sep, ch) => sep + ch.toUpperCase());
 }
@@ -148,7 +172,7 @@ function readRounds(tokens: string[]): RawRound[] {
 
     const round = ROUND_RE.exec(token);
     if (round) {
-      current = { number: Number(round[1]), label: tokens[i + 1] ?? "", matches: [] };
+      current = { number: Number(round[1]), label: tokens[i + 1] ?? "", matches: [], resting: [] };
       rounds.push(current);
       court = 1;
       pendingA = null;
@@ -159,11 +183,16 @@ function readRounds(tokens: string[]): RawRound[] {
     if (!current) continue; // the hero or a continued banner
 
     if (/·\s*CONTINUED$/.test(token)) continue;
-    if (token === "RESTING") {
+    // a one-letter name can come out joined on: "RESTING A"
+    if (token === "RESTING" || token.startsWith("RESTING ")) {
       inResting = true;
+      current.resting.push(...splitResting(token.slice("RESTING".length)));
       continue;
     }
-    if (inResting) continue; // resting names come from the roster instead
+    if (inResting) {
+      current.resting.push(...splitResting(token));
+      continue;
+    }
 
     const courtMatch = COURT_RE.exec(token);
     if (courtMatch) {
@@ -291,6 +320,7 @@ export function parsePdfText(pages: string[][]): { session: Session; rounds: Rou
   rounds.forEach((r, i) => {
     if (r.number !== i + 1) throw new ImportError(NOT_OURS);
   });
+  dropLeavers(rounds, raw, roster);
 
   const eyebrow = body[0][0] ?? "";
   const { dateText, location } = readEyebrow(eyebrow);
